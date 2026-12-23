@@ -35,6 +35,9 @@ services:
       POSTGRES_DB: postgres
     volumes:
       - db_data:/var/lib/postgresql/data
+      # Dumps: pg_dump writes to /backups inside the container, which is
+      # ./backups on the host, so the file survives down -v.
+      - ./backups:/backups
 
   # Odoo 19 alongside Odoo 20: same modules folder (custom_addons), its own
   # PostgreSQL server (db19), its own config (config19) and host port (8079).
@@ -66,7 +69,9 @@ services:
 
   db19:
     # Odoo 19 works with PostgreSQL 13 or later; 16 is the tested choice.
-    image: postgres:16
+    # pgvector variant: same PostgreSQL 16 plus the `vector` extension, which
+    # dumps coming from Odoo.sh may need (table ai_embedding).
+    image: pgvector/pgvector:pg16
     container_name: pg19
     environment:
       POSTGRES_USER: odoo
@@ -74,6 +79,8 @@ services:
       POSTGRES_DB: postgres
     volumes:
       - db19_data:/var/lib/postgresql/data
+      # Same host folder as db: both PostgreSQL servers dump into ./backups.
+      - ./backups:/backups
 
 volumes:
   odoo_data:

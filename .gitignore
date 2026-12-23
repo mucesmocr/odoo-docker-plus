@@ -11,6 +11,11 @@ custom_addons_odoo19/*
 enterprise/
 enterprise_odoo19/
 
+# Database dumps: ./backups is mounted at /backups in both PostgreSQL
+# containers. The folder is tracked, its contents (dumps) are not.
+backups/*
+!backups/.gitkeep
+
 .DS_Store
 .idea
 .venv

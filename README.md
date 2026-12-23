@@ -138,6 +138,30 @@ To use it:
 | Remove the containers (data is kept) | `docker compose down` |
 | Remove everything, **databases included** | `docker compose down -v` |
 
+## Database backups
+
+`compose.yaml` mounts the project's `backups/` folder at `/backups` inside both PostgreSQL servers (`db` and `db19`). Dumps are written to your disk, so they **survive `docker compose down -v`**.
+
+Dump a database (PostgreSQL's compressed format, the recommended one):
+
+```bash
+docker compose exec -T db pg_dump -U odoo -Fc -d mycompany > backups/mycompany_$(date +%F).dump
+```
+
+Restore it:
+
+```bash
+docker compose exec -T db pg_restore -U odoo -d mycompany --clean --if-exists < backups/mycompany_2026-12-23.dump
+```
+
+If you prefer plain SQL compressed with gzip:
+
+```bash
+docker compose exec -T db pg_dump -U odoo mycompany | gzip > backups/mycompany_$(date +%F).sql.gz
+```
+
+For Odoo 19 replace `db` with `db19` in the command. The contents of `backups/` are in `.gitignore`: dumps are never pushed to the repository.
+
 ## Good practices
 
 - **PostgreSQL:** Odoo 20 needs 16 or later. If you move to `postgres:18`, change the volume to `/var/lib/postgresql` (18 moved the data path).
