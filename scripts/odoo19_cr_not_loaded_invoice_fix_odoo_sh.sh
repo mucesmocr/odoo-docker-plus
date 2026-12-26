@@ -1,27 +1,52 @@
 #!/usr/bin/env bash
-# Ejecuta scripts/odoo19_cr_not_loaded_invoice_fix.py dentro de odoo19docker.
+# Ejecuta scripts/odoo19_cr_not_loaded_invoice_fix_odoo_sh.py dentro de `odoo shell`.
 #
 #   ./scripts/odoo19_cr_not_loaded_invoice_fix_odoo_sh.sh
 #
-# Variables: DB (default mucesmo_alvaces_test_nofs), DRY_RUN (default 1),
-# ONLY, MOVE_NAMES, LIMIT, INCLUDE_ACCEPTED. Con DRY_RUN=0 exige CONFIRM=1.
+# Sirve en los dos entornos:
+#   - Odoo.sh: usa el `odoo` del contenedor y la base de $PGDATABASE.
+#   - Local: si existe el contenedor odoo19docker, copia el script y lo corre ahi.
+#
+# Variables: DB (default $PGDATABASE o mucesmo_alvaces_test_nofs), DRY_RUN (default 1),
+# ONLY, MOVE_NAMES, LIMIT, INCLUDE_ACCEPTED, SYNC_FIELD_METADATA, CONTAINER, ODOO_BIN.
+# Con DRY_RUN=0 exige CONFIRM=1.
 set -euo pipefail
 
-DB="${DB:-mucesmo_alvaces_test_nofs}"
+DB="${DB:-${PGDATABASE:-mucesmo_alvaces_test_nofs}}"
 DRY_RUN="${DRY_RUN:-1}"
 CONTAINER="${CONTAINER:-odoo19docker}"
+ODOO_BIN="${ODOO_BIN:-odoo}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+SCRIPT="$HERE/odoo19_cr_not_loaded_invoice_fix_odoo_sh.py"
+if [ ! -f "$SCRIPT" ]; then
+    SCRIPT="$HERE/odoo19_cr_not_loaded_invoice_fix.py"
+fi
+if [ ! -f "$SCRIPT" ]; then
+    echo "ERROR: no se encontro el script de correccion junto a $0." >&2
+    exit 1
+fi
 
 if [ "$DRY_RUN" != "1" ] && [ "${CONFIRM:-0}" != "1" ]; then
     echo "ERROR: DRY_RUN=$DRY_RUN requiere CONFIRM=1 para escribir en $DB." >&2
     exit 1
 fi
 
-docker cp "$HERE/odoo19_cr_not_loaded_invoice_fix.py" "$CONTAINER:/tmp/not_loaded_fix.py" >/dev/null
-docker exec -i \
-    -e DRY_RUN="$DRY_RUN" \
-    -e ONLY="${ONLY:-ambos}" \
-    -e MOVE_NAMES="${MOVE_NAMES:-}" \
-    -e LIMIT="${LIMIT:-0}" \
-    -e INCLUDE_ACCEPTED="${INCLUDE_ACCEPTED:-0}" \
-    "$CONTAINER" bash -c "odoo shell -c /etc/odoo/odoo.conf -d $DB --db_host=\"\$HOST\" --db_user=\"\$USER\" --db_password=\"\$PASSWORD\" --no-http --log-level=error < /tmp/not_loaded_fix.py"
+export DRY_RUN
+export ONLY="${ONLY:-ambos}"
+export MOVE_NAMES="${MOVE_NAMES:-}"
+export LIMIT="${LIMIT:-0}"
+export INCLUDE_ACCEPTED="${INCLUDE_ACCEPTED:-0}"
+export SYNC_FIELD_METADATA="${SYNC_FIELD_METADATA:-1}"
+
+if command -v docker >/dev/null 2>&1 \
+   && docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null | grep -q true; then
+    echo "entorno: docker ($CONTAINER) base=$DB" >&2
+    docker cp "$SCRIPT" "$CONTAINER:/tmp/not_loaded_fix.py" >/dev/null
+    docker exec -i \
+        -e DRY_RUN -e ONLY -e MOVE_NAMES -e LIMIT -e INCLUDE_ACCEPTED -e SYNC_FIELD_METADATA \
+        "$CONTAINER" bash -c "odoo shell -c /etc/odoo/odoo.conf -d $DB --db_host=\"\$HOST\" --db_user=\"\$USER\" --db_password=\"\$PASSWORD\" --no-http --log-level=error < /tmp/not_loaded_fix.py"
+else
+    echo "entorno: odoo.sh ($ODOO_BIN) base=$DB" >&2
+    "$ODOO_BIN" shell -d "$DB" --no-http --log-level=error < "$SCRIPT"
+fi
