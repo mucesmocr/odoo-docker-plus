@@ -28,6 +28,7 @@ Configuracion por variables de entorno:
     LIMIT=0               maximo de facturas a procesar; 0 = sin limite
     INCLUDE_ACCEPTED=0    1 = incluye facturas ya aceptadas por Hacienda
     SYNC_FIELD_METADATA=1 1 = deja ir_model_fields.copied=False en los dos campos
+    BATCH_SIZE=500        commit cada N facturas corregidas; 0 = un solo commit al final
     DRY_RUN=1             1 = solo diagnostico y rollback; 0 = aplica y commit
 
 Ejemplo:
@@ -50,15 +51,17 @@ MOVE_NAMES = [n.strip() for n in os.environ.get('MOVE_NAMES', '').split(',') if 
 LIMIT = int(os.environ.get('LIMIT', '0') or 0)
 INCLUDE_ACCEPTED = os.environ.get('INCLUDE_ACCEPTED', '0').strip() in ('1', 'true', 'True')
 SYNC_FIELD_METADATA = os.environ.get('SYNC_FIELD_METADATA', '1').strip() in ('1', 'true', 'True')
+BATCH_SIZE = int(os.environ.get('BATCH_SIZE', '500') or 0)
 DRY_RUN = os.environ.get('DRY_RUN', '1').strip() not in ('0', 'false', 'False', '')
 
 if ONLY not in ('vacia', 'heredado', 'fecha', 'ambos'):
     raise SystemExit('ERROR: ONLY debe ser vacia, heredado, fecha o ambos (recibido %r)' % ONLY)
 
 print('base de datos: %s' % env.cr.dbname)
-print('DRY_RUN=%s ONLY=%s INCLUDE_ACCEPTED=%s SYNC_FIELD_METADATA=%s LIMIT=%s MOVE_NAMES=%s'
+print('DRY_RUN=%s ONLY=%s INCLUDE_ACCEPTED=%s SYNC_FIELD_METADATA=%s LIMIT=%s BATCH_SIZE=%s '
+      'MOVE_NAMES=%s'
       % (DRY_RUN, ONLY, INCLUDE_ACCEPTED, SYNC_FIELD_METADATA, LIMIT or 'sin limite',
-         MOVE_NAMES or 'todas'))
+         BATCH_SIZE or 'un solo commit', MOVE_NAMES or 'todas'))
 
 # --- metadatos del campo ---------------------------------------------------
 # `copied` en ir_model_fields se escribe al instalar/actualizar el modulo, no al
@@ -112,6 +115,7 @@ fixed = 0
 skipped = 0
 failed = 0
 aceptadas = 0
+fallidas = []
 for move in moves:
     vacia = not move.not_loaded_invoice
     heredada = bool(move.not_loaded_invoice) and move.not_loaded_invoice != move.name
@@ -152,12 +156,18 @@ for move in moves:
         fixed += 1
         if move.state_tributacion == 'aceptado':
             aceptadas += 1
+        if not DRY_RUN and BATCH_SIZE and fixed % BATCH_SIZE == 0:
+            env.cr.commit()
+            print('    ... commit parcial: %d corregidas' % fixed)
     except Exception as error:
         failed += 1
+        fallidas.append(move.name)
         print('    ERROR: %s' % error)
 
 print('\ncorregidas=%d omitidas=%d fallidas=%d aceptadas=%d'
       % (fixed, skipped, failed, aceptadas))
+if fallidas:
+    print('fallidas: %s' % ', '.join(fallidas))
 if aceptadas:
     print('AVISO: %d ya estaban aceptadas por Hacienda; el XML enviado conserva la '
           'referencia anterior y solo se corrige el dato en Odoo.' % aceptadas)

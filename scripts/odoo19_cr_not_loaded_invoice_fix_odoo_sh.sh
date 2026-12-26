@@ -38,6 +38,7 @@ export MOVE_NAMES="${MOVE_NAMES:-}"
 export LIMIT="${LIMIT:-0}"
 export INCLUDE_ACCEPTED="${INCLUDE_ACCEPTED:-0}"
 export SYNC_FIELD_METADATA="${SYNC_FIELD_METADATA:-1}"
+export BATCH_SIZE="${BATCH_SIZE:-500}"
 
 if command -v docker >/dev/null 2>&1 \
    && docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null | grep -q true; then
@@ -45,6 +46,7 @@ if command -v docker >/dev/null 2>&1 \
     docker cp "$SCRIPT" "$CONTAINER:/tmp/not_loaded_fix.py" >/dev/null
     docker exec -i \
         -e DRY_RUN -e ONLY -e MOVE_NAMES -e LIMIT -e INCLUDE_ACCEPTED -e SYNC_FIELD_METADATA \
+        -e BATCH_SIZE \
         "$CONTAINER" bash -c "odoo shell -c /etc/odoo/odoo.conf -d $DB --db_host=\"\$HOST\" --db_user=\"\$USER\" --db_password=\"\$PASSWORD\" --no-http --log-level=error < /tmp/not_loaded_fix.py"
 else
     echo "entorno: odoo.sh ($ODOO_BIN) base=$DB" >&2
