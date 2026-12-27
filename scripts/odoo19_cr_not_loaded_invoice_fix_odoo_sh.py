@@ -47,6 +47,7 @@ referencia anterior; para cambiarla hay que reenviar el FEC aparte.
 import os
 
 ONLY = os.environ.get('ONLY', 'ambos').strip().lower() or 'ambos'
+TIPO_DOCUMENTO = os.environ.get('TIPO_DOCUMENTO', 'FEC').strip().upper()
 MOVE_NAMES = [n.strip() for n in os.environ.get('MOVE_NAMES', '').split(',') if n.strip()]
 LIMIT = int(os.environ.get('LIMIT', '0') or 0)
 INCLUDE_ACCEPTED = os.environ.get('INCLUDE_ACCEPTED', '0').strip() in ('1', 'true', 'True')
@@ -58,10 +59,10 @@ if ONLY not in ('vacia', 'heredado', 'fecha', 'ambos'):
     raise SystemExit('ERROR: ONLY debe ser vacia, heredado, fecha o ambos (recibido %r)' % ONLY)
 
 print('base de datos: %s' % env.cr.dbname)
-print('DRY_RUN=%s ONLY=%s INCLUDE_ACCEPTED=%s SYNC_FIELD_METADATA=%s LIMIT=%s BATCH_SIZE=%s '
-      'MOVE_NAMES=%s'
-      % (DRY_RUN, ONLY, INCLUDE_ACCEPTED, SYNC_FIELD_METADATA, LIMIT or 'sin limite',
-         BATCH_SIZE or 'un solo commit', MOVE_NAMES or 'todas'))
+print('DRY_RUN=%s ONLY=%s TIPO_DOCUMENTO=%s INCLUDE_ACCEPTED=%s SYNC_FIELD_METADATA=%s LIMIT=%s '
+      'BATCH_SIZE=%s MOVE_NAMES=%s'
+      % (DRY_RUN, ONLY, TIPO_DOCUMENTO or 'todos', INCLUDE_ACCEPTED, SYNC_FIELD_METADATA,
+         LIMIT or 'sin limite', BATCH_SIZE or 'un solo commit', MOVE_NAMES or 'todas'))
 
 # --- metadatos del campo ---------------------------------------------------
 # `copied` en ir_model_fields se escribe al instalar/actualizar el modulo, no al
@@ -94,6 +95,10 @@ domain = [
     ('move_type', 'in', ('in_invoice', 'in_refund')),
     ('state', '=', 'posted'),
 ]
+# Solo las facturas que se envian a Hacienda como FEC (boton "Send FEC").
+# El resto (FE, CCE, TE) no usa esta referencia y no debe tocarse.
+if TIPO_DOCUMENTO and TIPO_DOCUMENTO != 'TODOS':
+    domain.append(('tipo_documento', '=', TIPO_DOCUMENTO))
 if MOVE_NAMES:
     domain.append(('name', 'in', MOVE_NAMES))
 if not INCLUDE_ACCEPTED:

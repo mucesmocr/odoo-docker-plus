@@ -33,6 +33,7 @@ cat > "$PY" <<'PYEOF'
 import os
 
 ONLY = os.environ.get('ONLY', 'vacia').strip().lower() or 'vacia'
+TIPO_DOCUMENTO = os.environ.get('TIPO_DOCUMENTO', 'FEC').strip().upper()
 MOVE_NAMES = [n.strip() for n in os.environ.get('MOVE_NAMES', '').split(',') if n.strip()]
 LIMIT = int(os.environ.get('LIMIT', '0') or 0)
 INCLUDE_ACCEPTED = os.environ.get('INCLUDE_ACCEPTED', '1').strip() in ('1', 'true', 'True')
@@ -43,8 +44,8 @@ if ONLY not in ('vacia', 'heredado', 'fecha', 'ambos'):
     raise SystemExit('ERROR: ONLY debe ser vacia, heredado, fecha o ambos (recibido %r)' % ONLY)
 
 print('base de datos: %s' % env.cr.dbname)
-print('DRY_RUN=%s ONLY=%s INCLUDE_ACCEPTED=%s LIMIT=%s BATCH_SIZE=%s MOVE_NAMES=%s'
-      % (DRY_RUN, ONLY, INCLUDE_ACCEPTED, LIMIT or 'sin limite',
+print('DRY_RUN=%s ONLY=%s TIPO_DOCUMENTO=%s INCLUDE_ACCEPTED=%s LIMIT=%s BATCH_SIZE=%s MOVE_NAMES=%s'
+      % (DRY_RUN, ONLY, TIPO_DOCUMENTO or 'todos', INCLUDE_ACCEPTED, LIMIT or 'sin limite',
          BATCH_SIZE or 'un solo commit', MOVE_NAMES or 'todas'))
 
 # `copied` en ir_model_fields se escribe al instalar/actualizar el modulo, no al
@@ -75,6 +76,10 @@ domain = [
     ('move_type', 'in', ('in_invoice', 'in_refund')),
     ('state', '=', 'posted'),
 ]
+# Solo las facturas que se envian a Hacienda como FEC (boton "Send FEC").
+# El resto (FE, CCE, TE) no usa esta referencia y no debe tocarse.
+if TIPO_DOCUMENTO and TIPO_DOCUMENTO != 'TODOS':
+    domain.append(('tipo_documento', '=', TIPO_DOCUMENTO))
 if MOVE_NAMES:
     domain.append(('name', 'in', MOVE_NAMES))
 if not INCLUDE_ACCEPTED:
@@ -161,7 +166,7 @@ else:
     print('COMMIT OK.')
 PYEOF
 
-export DRY_RUN ONLY INCLUDE_ACCEPTED BATCH_SIZE LIMIT MOVE_NAMES
+export DRY_RUN ONLY TIPO_DOCUMENTO INCLUDE_ACCEPTED BATCH_SIZE LIMIT MOVE_NAMES
 
 if [ -z "$DB" ]; then
     echo "ERROR: defina DB o PGDATABASE." >&2
@@ -173,41 +178,9 @@ if command -v docker >/dev/null 2>&1 \
     echo "entorno: docker (${CONTAINER:-odoo19docker}) base=$DB" >&2
     docker cp "$PY" "${CONTAINER:-odoo19docker}:/tmp/not_loaded_fill.py" >/dev/null
     docker exec -i \
-        -e DRY_RUN -e ONLY -e INCLUDE_ACCEPTED -e BATCH_SIZE -e LIMIT -e MOVE_NAMES \
+        -e DRY_RUN -e ONLY -e TIPO_DOCUMENTO -e INCLUDE_ACCEPTED -e BATCH_SIZE -e LIMIT -e MOVE_NAMES \
         "${CONTAINER:-odoo19docker}" bash -c "odoo shell -c /etc/odoo/odoo.conf -d $DB --db_host=\"\$HOST\" --db_user=\"\$USER\" --db_password=\"\$PASSWORD\" --no-http --log-level=error < /tmp/not_loaded_fill.py"
 else
-    # En Odoo.sh `odoo` no esta en el PATH: el binario vive en ~/odoo/odoo-bin.
-    ODOO_BIN="${ODOO_BIN:-}"
-    if [ -z "$ODOO_BIN" ]; then
-        for candidato in "$HOME/odoo/odoo-bin" /home/odoo/odoo/odoo-bin \
-                         /opt/odoo/odoo-bin "$HOME"/odoo*/odoo-bin; do
-            if [ -f "$candidato" ]; then
-                ODOO_BIN="$candidato"
-                break
-            fi
-        done
-    fi
-    if [ -z "$ODOO_BIN" ]; then
-        for candidato in odoo-bin odoo; do
-            if command -v "$candidato" >/dev/null 2>&1; then
-                ODOO_BIN="$(command -v "$candidato")"
-                break
-            fi
-        done
-    fi
-    if [ -z "$ODOO_BIN" ]; then
-        echo "ERROR: no se encontro odoo-bin. Defina ODOO_BIN=/ruta/a/odoo-bin." >&2
-        exit 1
-    fi
-    if [ -x "$ODOO_BIN" ]; then
-        RUNNER=("$ODOO_BIN")
-    else
-        RUNNER=(python3 "$ODOO_BIN")
-    fi
-    DB_ARGS=(-d "$DB")
-    [ -n "${PGHOST:-}" ] && DB_ARGS+=(--db_host="$PGHOST")
-    [ -n "${PGUSER:-}" ] && DB_ARGS+=(--db_user="$PGUSER")
-    # La contrasena no va en argv (seria visible en ps): libpq lee PGPASSWORD.
-    echo "entorno: odoo.sh (${RUNNER[*]}) base=$DB" >&2
-    "${RUNNER[@]}" shell "${DB_ARGS[@]}" --no-http --log-level=error < "$PY"
+    echo "entorno: odoo.sh base=$DB" >&2
+    "${ODOO_BIN:-odoo}" shell -d "$DB" --no-http --log-level=error < "$PY"
 fi

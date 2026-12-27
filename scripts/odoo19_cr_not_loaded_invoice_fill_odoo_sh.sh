@@ -21,6 +21,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 export ONLY="${ONLY:-vacia}"
+export TIPO_DOCUMENTO="${TIPO_DOCUMENTO:-FEC}"
 export INCLUDE_ACCEPTED="${INCLUDE_ACCEPTED:-1}"
 export BATCH_SIZE="${BATCH_SIZE:-500}"
 export LIMIT="${LIMIT:-0}"
