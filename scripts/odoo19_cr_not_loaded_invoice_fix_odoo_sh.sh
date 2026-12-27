@@ -50,6 +50,29 @@ if command -v docker >/dev/null 2>&1 \
         -e BATCH_SIZE \
         "$CONTAINER" bash -c "odoo shell -c /etc/odoo/odoo.conf -d $DB --db_host=\"\$HOST\" --db_user=\"\$USER\" --db_password=\"\$PASSWORD\" --no-http --log-level=error < /tmp/not_loaded_fix.py"
 else
+    # En Odoo.sh `odoo` no esta en el PATH: el binario vive en ~/odoo/odoo-bin.
+    ODOO_BIN="${ODOO_BIN:-}"
+    if [ -z "$ODOO_BIN" ]; then
+        for candidato in "$HOME/odoo/odoo-bin" /home/odoo/odoo/odoo-bin \
+                         /opt/odoo/odoo-bin "$HOME"/odoo*/odoo-bin; do
+            if [ -f "$candidato" ]; then
+                ODOO_BIN="$candidato"
+                break
+            fi
+        done
+    fi
+    if [ -z "$ODOO_BIN" ]; then
+        for candidato in odoo-bin odoo; do
+            if command -v "$candidato" >/dev/null 2>&1; then
+                ODOO_BIN="$(command -v "$candidato")"
+                break
+            fi
+        done
+    fi
+    if [ -z "$ODOO_BIN" ]; then
+        echo "ERROR: no se encontro odoo-bin. Defina ODOO_BIN=/ruta/a/odoo-bin." >&2
+        exit 1
+    fi
     echo "entorno: odoo.sh ($ODOO_BIN) base=$DB" >&2
     "$ODOO_BIN" shell -d "$DB" --no-http --log-level=error < "$SCRIPT"
 fi
