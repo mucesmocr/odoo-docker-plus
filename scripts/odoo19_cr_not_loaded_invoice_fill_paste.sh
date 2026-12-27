@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rellena "Numero de factura original no cargado" con el propio numero y fecha de
-# cada factura de proveedor publicada que lo tenga vacio.
+# cada factura electronica de compra (FEC) que lo tenga vacio.
 #
 # Un solo archivo: se pega completo en el terminal de Odoo.sh y se ejecuta.
 # No necesita el repo, ni docker, ni argumentos.
@@ -12,11 +12,16 @@
 # ONLY (default vacia), TIPO_DOCUMENTO (default FEC; TODOS = sin filtro),
 # INCLUDE_ACCEPTED (default 1), BATCH_SIZE (default 500),
 # LIMIT (default 0 = todas), MOVE_NAMES (lista por comas), DB (default $PGDATABASE),
-# ODOO_BIN (default: se busca odoo-bin).
+# ODOO_BIN (default: se busca odoo-bin), ODOO_CONF (default: se busca odoo.conf).
+#
+# La configuracion se incrusta en el archivo Python temporal: no depende de que
+# las variables de entorno lleguen al proceso `odoo shell`.
+# La contrasena viaja solo en PGPASSWORD, nunca en la linea de comandos.
 set -euo pipefail
 
 DRY_RUN="${DRY_RUN:-1}"
 ONLY="${ONLY:-vacia}"
+TIPO_DOCUMENTO="${TIPO_DOCUMENTO:-FEC}"
 INCLUDE_ACCEPTED="${INCLUDE_ACCEPTED:-1}"
 BATCH_SIZE="${BATCH_SIZE:-500}"
 LIMIT="${LIMIT:-0}"
@@ -28,30 +33,44 @@ if [ "$DRY_RUN" != "1" ] && [ "${CONFIRM:-0}" != "1" ]; then
     exit 1
 fi
 
+# --- validacion: los valores se incrustan como literales Python -------------
+case "$ONLY" in
+    vacia|heredado|fecha|ambos) ;;
+    *) echo "ERROR: ONLY debe ser vacia, heredado, fecha o ambos (recibido $ONLY)." >&2; exit 1 ;;
+esac
+case "$TIPO_DOCUMENTO" in
+    TODOS|''|[A-Z]*) ;;
+    *) echo "ERROR: TIPO_DOCUMENTO invalido: $TIPO_DOCUMENTO." >&2; exit 1 ;;
+esac
+case "$DRY_RUN" in 0|1) ;; *) echo "ERROR: DRY_RUN debe ser 0 o 1." >&2; exit 1 ;; esac
+case "$INCLUDE_ACCEPTED" in 0|1) ;; *) echo "ERROR: INCLUDE_ACCEPTED debe ser 0 o 1." >&2; exit 1 ;; esac
+case "$BATCH_SIZE" in ''|*[!0-9]*) echo "ERROR: BATCH_SIZE debe ser numerico." >&2; exit 1 ;; esac
+case "$LIMIT" in ''|*[!0-9]*) echo "ERROR: LIMIT debe ser numerico." >&2; exit 1 ;; esac
+if [ -n "$MOVE_NAMES" ] && printf '%s' "$MOVE_NAMES" | grep -q '[^A-Za-z0-9/_. ,-]'; then
+    echo "ERROR: MOVE_NAMES contiene caracteres no permitidos." >&2
+    exit 1
+fi
+
 PY=/tmp/not_loaded_fill_$$.py
 trap 'rm -f "$PY"' EXIT
 
-cat > "$PY" <<'PYEOF'
-import os
+{
+    echo "ONLY = '$ONLY'"
+    echo "TIPO_DOCUMENTO = '$TIPO_DOCUMENTO'"
+    echo "MOVE_NAMES = [n.strip() for n in '$MOVE_NAMES'.split(',') if n.strip()]"
+    echo "LIMIT = $LIMIT"
+    echo "INCLUDE_ACCEPTED = bool($INCLUDE_ACCEPTED)"
+    echo "BATCH_SIZE = $BATCH_SIZE"
+    echo "DRY_RUN = bool($DRY_RUN)"
+} > "$PY"
 
-ONLY = os.environ.get('ONLY', 'vacia').strip().lower() or 'vacia'
-TIPO_DOCUMENTO = os.environ.get('TIPO_DOCUMENTO', 'FEC').strip().upper()
-MOVE_NAMES = [n.strip() for n in os.environ.get('MOVE_NAMES', '').split(',') if n.strip()]
-LIMIT = int(os.environ.get('LIMIT', '0') or 0)
-INCLUDE_ACCEPTED = os.environ.get('INCLUDE_ACCEPTED', '1').strip() in ('1', 'true', 'True')
-BATCH_SIZE = int(os.environ.get('BATCH_SIZE', '500') or 0)
-DRY_RUN = os.environ.get('DRY_RUN', '1').strip() not in ('0', 'false', 'False', '')
-
-if ONLY not in ('vacia', 'heredado', 'fecha', 'ambos'):
-    raise SystemExit('ERROR: ONLY debe ser vacia, heredado, fecha o ambos (recibido %r)' % ONLY)
+cat >> "$PY" <<'PYEOF'
 
 print('base de datos: %s' % env.cr.dbname)
 print('DRY_RUN=%s ONLY=%s TIPO_DOCUMENTO=%s INCLUDE_ACCEPTED=%s LIMIT=%s BATCH_SIZE=%s MOVE_NAMES=%s'
       % (DRY_RUN, ONLY, TIPO_DOCUMENTO or 'todos', INCLUDE_ACCEPTED, LIMIT or 'sin limite',
          BATCH_SIZE or 'un solo commit', MOVE_NAMES or 'todas'))
 
-# `copied` en ir_model_fields se escribe al instalar/actualizar el modulo, no al
-# reiniciar: puede quedar en True aunque el codigo ya diga copy=False.
 env.cr.execute("""
     SELECT name, copied FROM ir_model_fields
      WHERE model = 'account.move'
@@ -198,7 +217,9 @@ else:
     print('COMMIT OK.')
 PYEOF
 
-export DRY_RUN ONLY TIPO_DOCUMENTO INCLUDE_ACCEPTED BATCH_SIZE LIMIT MOVE_NAMES
+# El archivo no lleva secretos (la contrasena va por PGPASSWORD), y el usuario
+# `odoo` del contenedor debe poder leerlo tras docker cp.
+chmod 644 "$PY"
 
 if [ -z "$DB" ]; then
     echo "ERROR: defina DB o PGDATABASE." >&2
@@ -210,32 +231,52 @@ if command -v docker >/dev/null 2>&1 \
     echo "entorno: docker (${CONTAINER:-odoo19docker}) base=$DB" >&2
     docker cp "$PY" "${CONTAINER:-odoo19docker}:/tmp/not_loaded_fill.py" >/dev/null
     docker exec -i \
-        -e DRY_RUN -e ONLY -e TIPO_DOCUMENTO -e INCLUDE_ACCEPTED -e BATCH_SIZE -e LIMIT -e MOVE_NAMES \
         "${CONTAINER:-odoo19docker}" bash -c "odoo shell -c /etc/odoo/odoo.conf -d $DB --db_host=\"\$HOST\" --db_user=\"\$USER\" --db_password=\"\$PASSWORD\" --no-http --log-level=error < /tmp/not_loaded_fill.py"
-else
-    # En Odoo.sh `odoo` no esta en el PATH: el binario vive en ~/odoo/odoo-bin.
-    ODOO_BIN="${ODOO_BIN:-}"
-    if [ -z "$ODOO_BIN" ]; then
-        for candidato in "$HOME/odoo/odoo-bin" /home/odoo/odoo/odoo-bin \
-                         /opt/odoo/odoo-bin "$HOME"/odoo*/odoo-bin; do
-            if [ -f "$candidato" ]; then
-                ODOO_BIN="$candidato"
-                break
-            fi
-        done
-    fi
-    if [ -z "$ODOO_BIN" ]; then
-        for candidato in odoo-bin odoo; do
-            if command -v "$candidato" >/dev/null 2>&1; then
-                ODOO_BIN="$(command -v "$candidato")"
-                break
-            fi
-        done
-    fi
-    if [ -z "$ODOO_BIN" ]; then
-        echo "ERROR: no se encontro odoo-bin. Defina ODOO_BIN=/ruta/a/odoo-bin." >&2
-        exit 1
-    fi
-    echo "entorno: odoo.sh ($ODOO_BIN) base=$DB" >&2
-    "$ODOO_BIN" shell -d "$DB" --no-http --log-level=error < "$PY"
+    exit $?
 fi
+
+# --- Odoo.sh ---------------------------------------------------------------
+# `odoo` no esta en el PATH: el binario vive en ~/odoo/odoo-bin.
+ODOO_BIN="${ODOO_BIN:-}"
+if [ -z "$ODOO_BIN" ]; then
+    for candidato in "$HOME/odoo/odoo-bin" /home/odoo/odoo/odoo-bin \
+                     /opt/odoo/odoo-bin "$HOME"/odoo*/odoo-bin; do
+        if [ -f "$candidato" ]; then
+            ODOO_BIN="$candidato"
+            break
+        fi
+    done
+fi
+if [ -z "$ODOO_BIN" ]; then
+    for candidato in odoo-bin odoo; do
+        if command -v "$candidato" >/dev/null 2>&1; then
+            ODOO_BIN="$(command -v "$candidato")"
+            break
+        fi
+    done
+fi
+if [ -z "$ODOO_BIN" ]; then
+    echo "ERROR: no se encontro odoo-bin. Defina ODOO_BIN=/ruta/a/odoo-bin." >&2
+    exit 1
+fi
+
+# Host, puerto y usuario no son secretos; la contrasena va solo por PGPASSWORD.
+CONNECT=()
+if [ -n "${PGHOST:-}" ]; then CONNECT+=(--db_host="$PGHOST"); fi
+if [ -n "${PGPORT:-}" ]; then CONNECT+=(--db_port="$PGPORT"); fi
+if [ -n "${PGUSER:-}" ]; then CONNECT+=(--db_user="$PGUSER"); fi
+
+CONF=()
+if [ -n "${ODOO_CONF:-}" ]; then
+    CONF=(-c "$ODOO_CONF")
+elif [ -f "$HOME/.odoorc" ]; then
+    CONF=(-c "$HOME/.odoorc")
+fi
+
+echo "entorno: odoo.sh ($ODOO_BIN) base=$DB host=${PGHOST:-socket-local} usuario=${PGUSER:-actual}" >&2
+if [ -z "${PGPASSWORD:-}" ] && [ ${#CONNECT[@]} -eq 0 ]; then
+    echo "AVISO: sin PGHOST ni PGPASSWORD; se usara el socket local." >&2
+fi
+
+"$ODOO_BIN" shell ${CONF[@]+"${CONF[@]}"} -d "$DB" --no-http --log-level=error \
+    ${CONNECT[@]+"${CONNECT[@]}"} < "$PY"
