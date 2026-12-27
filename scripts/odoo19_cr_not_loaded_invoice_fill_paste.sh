@@ -76,7 +76,7 @@ elif desincronizados:
 
 domain = [
     ('move_type', 'in', ('in_invoice', 'in_refund')),
-    ('state', '=', 'posted'),
+    ('state', 'in', ('draft', 'posted')),
 ]
 # Solo las facturas que se envian a Hacienda como FEC (boton "Send FEC").
 # El resto (FE, CCE, TE) no usa esta referencia y no debe tocarse.
@@ -85,7 +85,21 @@ if TIPO_DOCUMENTO and TIPO_DOCUMENTO != 'TODOS':
 if MOVE_NAMES:
     domain.append(('name', 'in', MOVE_NAMES))
 if not INCLUDE_ACCEPTED:
-    domain.append(('state_tributacion', '!=', 'aceptado'))
+    domain.append(('state_tributacion', 'not in', ('aceptado', 'na')))
+
+# Desglose para que la corrida explique que encontro, aunque no corrija nada.
+env.cr.execute("""
+    SELECT coalesce(tipo_documento, '(sin tipo)'), state, count(*)
+      FROM account_move
+     WHERE move_type IN ('in_invoice', 'in_refund')
+       AND state IN ('draft', 'posted')
+       AND coalesce(not_loaded_invoice, '') = ''
+     GROUP BY 1, 2
+     ORDER BY 1, 2
+""")
+print('facturas de compra con la referencia vacia (tipo x estado):')
+for tipo, estado, total in env.cr.fetchall():
+    print('  %-12s %-8s %d' % (tipo, estado, total))
 
 moves = env['account.move'].search(domain, order='id')
 if LIMIT:
@@ -104,6 +118,7 @@ skipped = 0
 failed = 0
 aceptadas = 0
 fallidas = []
+motivos = {}
 for move in moves:
     vacia = not move.not_loaded_invoice
     heredada = bool(move.not_loaded_invoice) and move.not_loaded_invoice != move.name
@@ -112,23 +127,35 @@ for move in moves:
                    and move.not_loaded_invoice_date != move.invoice_date)
     if ONLY == 'vacia' and not vacia:
         skipped += 1
+        motivos['ya tiene numero'] = motivos.get('ya tiene numero', 0) + 1
         continue
     if ONLY == 'heredado' and not heredada:
         skipped += 1
+        motivos['no hereda numero'] = motivos.get('no hereda numero', 0) + 1
         continue
     if ONLY == 'fecha' and not fecha_ajena:
         skipped += 1
+        motivos['fecha correcta'] = motivos.get('fecha correcta', 0) + 1
         continue
     if not vacia and not heredada and not fecha_ajena:
         skipped += 1
+        motivos['ya correcta'] = motivos.get('ya correcta', 0) + 1
+        continue
+    # Sin numero asignado (name '/') no hay nada que referenciar todavia.
+    if not move.name or move.name == '/':
+        skipped += 1
+        motivos['sin numero asignado'] = motivos.get('sin numero asignado', 0) + 1
+        print('  id=%s (sin numero) [OMITIDA] no se puede referenciar un numero inexistente'
+              % move.id)
         continue
 
     caso = 'VACIA' if vacia else ('HEREDADO' if heredada else 'FECHA')
+    fecha = move.invoice_date or move.date
     vals = {}
     if move.not_loaded_invoice != move.name:
         vals['not_loaded_invoice'] = move.name
-    if move.not_loaded_invoice_date != move.invoice_date:
-        vals['not_loaded_invoice_date'] = move.invoice_date
+    if fecha and move.not_loaded_invoice_date != fecha:
+        vals['not_loaded_invoice_date'] = fecha
     if not move.reference_code_id and reference_code:
         vals['reference_code_id'] = reference_code.id
     if not move.reference_document_id and reference_document:
@@ -154,6 +181,9 @@ for move in moves:
 
 print('\ncorregidas=%d omitidas=%d fallidas=%d aceptadas=%d'
       % (fixed, skipped, failed, aceptadas))
+if motivos:
+    print('omitidas por motivo: %s'
+          % ', '.join('%s=%d' % (k, v) for k, v in sorted(motivos.items())))
 if fallidas:
     print('fallidas: %s' % ', '.join(fallidas))
 if aceptadas:
