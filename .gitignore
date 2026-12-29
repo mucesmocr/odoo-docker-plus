@@ -21,3 +21,7 @@ backups/*
 .venv
 venv
 .env
+
+# Python bytecode: se regenera solo y no debe versionarse
+__pycache__/
+*.py[cod]
